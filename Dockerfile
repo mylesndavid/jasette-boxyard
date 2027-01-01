@@ -1,15 +1,26 @@
-FROM golang:1.27-bookworm AS build
-WORKDIR /src
-RUN git clone --depth 1 https://github.com/jguernon/jasette.git .
-ENV GOEXPERIMENT=jsonv2 CGO_ENABLED=1
-RUN mkdir -p /out && \
-  for pair in pont:jasette-pont pont-meta:jasette-meta pont-ig:jasette-ig pont-threads:jasette-threads pont-wa:jasette-wa pont-signal:jasette-signal pont-x:jasette-x pont-telegram:jasette-telegram pont-bluesky:jasette-bluesky pont-discord:jasette-discord pont-reddit:jasette-reddit pont-tiktok:jasette-tiktok pont-linkedin:jasette-linkedin pont-slack:jasette-slack pont-groupme:jasette-groupme pont-irc:jasette-irc pont-matrix:jasette-matrix pont-mastodon:jasette-mastodon pont-xmpp:jasette-xmpp pont-zulip:jasette-zulip serveur:jasette-serveur; do \
-    dir=${pair%%:*}; bin=${pair##*:}; echo "== $bin"; (cd $dir && go build -o /out/$bin .) || echo "SKIP $bin"; \
-  done; ls -la /out
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates nodejs && rm -rf /var/lib/apt/lists/*
-COPY --from=build /out /usr/lib/jasette
-ENV JASETTE_DATA=/data
+FROM debian:trixie-slim AS release
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+WORKDIR /opt/jasette
+# Upstream Linux build 10698 includes libsignal, Matrix with goolm and the Snapchat helper.
+RUN set -eu; \
+    test "$(dpkg --print-architecture)" = amd64; \
+    curl -fsSL --retry 3 -o /tmp/jasette.tgz 'https://jonathanguernon.net/jasette/telecharger/jasette-1.0.20-linux-x86_64.tar.gz?v=10698'; \
+    echo 'bf22ff0d4f3b49a8f71b0576e3c1c5b2402b756366a74cd2f53aa18c45dc2137  /tmp/jasette.tgz' | sha256sum -c -; \
+    tar -xzf /tmp/jasette.tgz --strip-components=1; \
+    rm -rf jasette icons *.py /tmp/jasette.tgz; \
+    for name in serveur pont meta ig threads wa signal x telegram bluesky discord reddit tiktok linkedin slack groupme irc matrix mastodon xmpp zulip snapchat; do \
+      test -x "jasette-$name"; \
+    done
+
+FROM node:24-trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+    && install -d -o node -g node -m 700 /data
+COPY --from=release /opt/jasette /usr/lib/jasette
+COPY health.mjs /usr/lib/jasette/
+ENV JASETTE_DATA=/data PATH="/usr/lib/jasette:${PATH}"
+USER node
 VOLUME ["/data"]
 EXPOSE 47800
-CMD ["/usr/lib/jasette/jasette-serveur", "--port", "47800", "--bin", "/usr/lib/jasette"]
+HEALTHCHECK --interval=30s --timeout=6s CMD ["node", "/usr/lib/jasette/health.mjs"]
+ENTRYPOINT ["jasette-serveur", "--port", "47800", "--bin", "/usr/lib/jasette"]
+CMD ["--services", "whatsapp,signal"]

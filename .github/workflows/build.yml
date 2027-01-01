@@ -9,15 +9,36 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/mylesndavid/jasette-boxyard
     steps:
       - uses: actions/checkout@v4
+      - name: Build and verify the server and its persistent identity
+        run: |
+          set -eu
+          docker build -t "$IMAGE:$GITHUB_SHA" .
+          trap 'docker rm -f jasette || true; docker volume rm jasette-data || true' EXIT
+          for run in 1 2; do
+            docker run -d --name jasette --network none -v jasette-data:/data "$IMAGE:$GITHUB_SHA"
+            for attempt in {1..15}; do
+              if docker exec jasette node /usr/lib/jasette/health.mjs; then break; fi
+              sleep 1
+            done
+            docker exec jasette node /usr/lib/jasette/health.mjs
+            for bridge in signal wa; do
+              docker exec jasette sh -c "grep -qx jasette-$bridge /proc/[0-9]*/comm"
+            done
+            current=$(docker exec jasette jasette-serveur --empreinte)
+            if [ "$run" = 1 ]; then fingerprint=$current; else test "$current" = "$fingerprint"; fi
+            docker rm -f jasette
+          done
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ghcr.io/mylesndavid/jasette-boxyard:latest
+      - name: Publish tested image
+        run: |
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
